@@ -1,0 +1,537 @@
+---
+title: "Wild Blueberry Irrigation Cost Analysis"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+    self_contained: true
+    math_method: mathml
+params:
+  report: null
+---
+
+<style>
+body { color: #253746; }
+h1, h2, h3 { color: #003262; background: #e6f3ff; padding: 8px 12px; border-radius: 6px; }
+.main-container { max-width: 1100px; }
+</style>
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)
+library(gt)
+library(ggplot2)
+
+rpt <- params$report
+if (!is.list(rpt)) stop("Report data was not supplied by the dashboard.")
+payback <- rpt$payback_data
+series <- rpt$payback_series
+if (is.null(series) || !length(series)) {
+  series <- c("payback_total_undiscounted", "payback_total_discounted")
+}
+
+number <- function(x, digits = 2) {
+  x <- suppressWarnings(as.numeric(x))
+  out <- rep("—", length(x))
+  valid <- is.finite(x)
+  out[valid] <- formatC(x[valid], format = "f", digits = digits, big.mark = ",")
+  out
+}
+money <- function(x) {
+  x <- suppressWarnings(as.numeric(x))
+  out <- rep("—", length(x))
+  valid <- is.finite(x)
+  out[valid] <- paste0(ifelse(x[valid] < 0, "-$", "$"),
+                       number(abs(x[valid]), 2))
+  out
+}
+scalar_text <- function(x) {
+  if (is.null(x) || length(x) == 0 || is.na(x[[1]])) "—" else as.character(x[[1]])
+}
+scalar_number <- function(x, digits = 2) {
+  if (is.null(x) || length(x) == 0) "—" else number(x[[1]], digits)
+}
+scalar_money <- function(x) {
+  if (is.null(x) || length(x) == 0) "—" else money(x[[1]])
+}
+percent <- function(x) {
+  if (is.null(x) || length(x) == 0 || !is.finite(as.numeric(x[[1]]))) {
+    "—"
+  } else {
+    paste0(number(100 * as.numeric(x[[1]]), 1), "%")
+  }
+}
+report_gt <- function(data) {
+  if (is.null(data) || !NROW(data)) {
+    data <- data.frame(Note = "Data unavailable for the current inputs.")
+  }
+  gt::gt(as.data.frame(data))
+}
+scenario_key <- function(labels) {
+  key <- gsub("[^[:alnum:]]", "", tolower(trimws(as.character(labels))))
+  ifelse(grepl("wet", key), "wet",
+         ifelse(grepl("normal|nondry|average", key), "normal",
+                ifelse(grepl("dry", key), "dry", NA_character_)))
+}
+sensitivity_display <- function(analysis) {
+  if (is.null(analysis) || is.null(analysis$sensitivity_table)) return(NULL)
+  values <- analysis$sensitivity_table
+  names(values) <- c(
+    "Price ($/lb)",
+    paste0(c("25%", "50%", "Base", "150%", "200%"),
+           " gain (", number(analysis$yield_gains_lbs, 0), " lb/acre)")
+  )
+  values[] <- lapply(values, money)
+  values
+}
+scenario_analysis <- function(scenario, cost_type) {
+  if (is.null(rpt$roi_scenarios)) return(NULL)
+  result <- rpt$roi_scenarios[[scenario]]
+  if (is.null(result)) NULL else result[[cost_type]]
+}
+```
+
+# Start Here
+
+This report records the selections and results from all six dashboard tabs at the time of download. The tool compares irrigation methods and costs for wild blueberry production.
+
+Generated: **`r format(rpt$generated_at, "%B %d, %Y at %I:%M %p")`**
+
+```{r selections}
+report_gt(data.frame(
+  Selection = c("Input style", "Irrigation method", "Farm scale"),
+  Value = c(scalar_text(rpt$prefill), scalar_text(rpt$method),
+            scalar_text(rpt$scale)),
+  check.names = FALSE
+))
+```
+
+```{r banner-image, out.width="100%"}
+if (!is.null(rpt$banner_image) && file.exists(rpt$banner_image)) {
+  knitr::include_graphics(rpt$banner_image)
+}
+```
+
+# Method Details
+
+The selected method is **`r scalar_text(rpt$method)`**. `r scalar_text(rpt$method_description)`
+
+## Required items
+
+```{r method-items}
+report_gt(data.frame(Item = as.character(rpt$method_items)))
+```
+
+# Installation & Ownership Costs
+
+The installation table reflects the quantities and prices entered in the dashboard. Cost share reduces the owner's adjusted installation cost and the ownership calculations.
+
+## Installation costs
+
+```{r installation}
+installation <- rpt$inst_data
+if (!is.null(installation)) {
+  installation <- installation[installation$Item != "Installation Costs", , drop = FALSE]
+  installation$Price <- money(installation$Price)
+  installation$Total <- money(installation$Total)
+}
+report_gt(installation)
+```
+
+## Cost sharing
+
+```{r cost-share}
+share <- rpt$cost_share
+report_gt(data.frame(
+  Cost = c("Total Installation Costs", "Cost Share",
+           "Adjusted Total Installation Cost"),
+  Amount = money(c(share$gross, -share$share_amount, share$net)),
+  check.names = FALSE
+))
+```
+
+## Annual ownership
+
+The Installation & Ownership Costs interest rate is **`r percent(rpt$installation_interest_rate)`**. Annual ownership includes depreciation and interest plus tax and insurance.
+
+```{r ownership}
+ownership <- rpt$ownership_details
+if (!is.null(ownership)) {
+  cols <- c("Item", "Depreciation & Interest", "Tax & Insurance",
+            "Annual Ownership")
+  ownership <- ownership[, cols, drop = FALSE]
+  total <- ownership[1, , drop = FALSE]
+  total$Item <- "Total Annual Ownership Cost"
+  for (col in cols[-1]) total[[col]] <- sum(ownership[[col]], na.rm = TRUE)
+  ownership <- rbind(ownership, total)
+  for (col in cols[-1]) ownership[[col]] <- money(ownership[[col]])
+}
+report_gt(ownership)
+```
+
+# Operating Cost & Irrigation Strategy
+
+An irrigation event covers the bearing or prune half of the selected acreage. The table below records the editable operating assumptions used for the calculations.
+
+## Operating inputs
+
+```{r operation-inputs}
+operation_inputs <- rpt$op_inputs
+if (!is.null(operation_inputs)) operation_inputs$Value <- number(operation_inputs$Value)
+report_gt(operation_inputs)
+```
+
+## Fuel and calculated costs
+
+```{r fuel}
+report_gt(data.frame(
+  Metric = c("Water quantity per event (inches)", "Fuel use per event (gallons)",
+             "Fuel price per gallon", "Fuel cost per event"),
+  Value = c(scalar_number(rpt$water_per_event),
+            scalar_number(rpt$fuel_use_per_event),
+            scalar_money(rpt$fuel_price),
+            scalar_money(rpt$fuel_cost_per_event))
+))
+```
+
+```{r operating-costs}
+op <- rpt$op_data
+report_gt(data.frame(
+  Metric = c("Operation labor cost per event", "Operation cost per event",
+             "Operation cost per event on half the acreage",
+             "Operation cost per acre", "Set-up cost"),
+  Value = money(c(op$labor_event_half, op$cost_per_event,
+                  op$cost_per_event_half, op$cost_per_acre,
+                  op$actual_setup_cost))
+))
+```
+
+## Irrigation strategy costs
+
+The selected water quantity and number of bearing and non-bearing irrigation events feed the weather-scenario cost estimates.
+
+```{r strategy}
+strategy <- rpt$strategy_data
+if (!is.null(strategy)) {
+  names(strategy) <- c("Scenario", "Water per event (inches)",
+                       "Events on bearing acres", "Events on non-bearing acres",
+                       "Cost per acre", "Operation and set-up cost",
+                       "Total annual cost")
+  strategy[[2]] <- number(strategy[[2]])
+  strategy[[5]] <- money(strategy[[5]])
+  strategy[[6]] <- money(strategy[[6]])
+  strategy[[7]] <- money(strategy[[7]])
+}
+report_gt(strategy)
+```
+
+# Cost Summary & Breakeven
+
+## Installation and annual costs
+
+```{r summary-totals}
+report_gt(data.frame(
+  Cost = c("Total Installation Costs", "Cost Share",
+           "Adjusted Total Installation Cost", "Annual Ownership Cost"),
+  Amount = money(c(share$gross, -share$share_amount, share$net,
+                   sum(rpt$ownership_details[["Annual Ownership"]], na.rm = TRUE))),
+  check.names = FALSE
+))
+```
+
+```{r scenario-costs}
+scenario_costs <- rpt$strategy_data
+if (!is.null(scenario_costs)) {
+  scenario_costs <- data.frame(
+    Scenario = scenario_costs$Scenario,
+    annual = money(rep(
+      sum(rpt$ownership_details[["Annual Ownership"]], na.rm = TRUE),
+      nrow(scenario_costs)
+    )),
+    operation = money(scenario_costs[["Operating Cost"]]),
+    total = money(scenario_costs[["Total Annual Cost"]]),
+    check.names = FALSE
+  )
+  names(scenario_costs) <- c("Scenario", "Annual Ownership Cost",
+                             "Operation and Set-up Cost", "Total Annual Cost")
+}
+report_gt(scenario_costs)
+```
+
+## Breakeven yield gain
+
+Additional yield must cover total annual cost at the selected output price:
+
+$$
+\text{Breakeven Yield Gain} =
+\frac{\text{Total Annual Cost}}{0.5 \times \text{Scale Acreage} \times \text{Price}}
+$$
+
+```{r breakeven-assumptions}
+report_gt(data.frame(
+  Price = paste0("Price ", seq_along(rpt$be_prices)),
+  selected_price = money(rpt$be_prices),
+  check.names = FALSE
+) |> setNames(c("Price", "Selected price ($/lb)")))
+```
+
+```{r breakeven-years}
+report_gt(data.frame(
+  Weather = c("Dry", "Non-dry", "Wet"),
+  years = number(rpt$year_counts, 0),
+  check.names = FALSE
+) |> setNames(c("Weather", "Years out of ten")))
+```
+
+The final row below uses the selected frequency of dry, non-dry, and wet years to estimate the average required gain at each price.
+
+```{r breakeven-table}
+breakeven <- rpt$benefit_data
+if (!is.null(breakeven)) {
+  counts <- rpt$year_counts
+  rows <- match(c("dry", "normal", "wet"), scenario_key(breakeven$Scenario))
+  average <- rep(NA_real_, 3)
+  if (length(counts) == 3 && all(is.finite(counts)) &&
+      sum(counts) == 10 && all(!is.na(rows))) {
+    average <- vapply(c("p1", "p2", "p3"), function(column) {
+      sum(breakeven[[column]][rows] * unname(counts)) / 10
+    }, numeric(1))
+  }
+  breakeven <- rbind(
+    breakeven,
+    data.frame(Scenario = "Avg. Required Gain",
+               p1 = average[1], p2 = average[2], p3 = average[3])
+  )
+  for (column in c("p1", "p2", "p3")) {
+    breakeven[[column]] <- number(breakeven[[column]], 2)
+  }
+  names(breakeven) <- c("Weather scenario",
+                        paste0("At ", money(rpt$be_prices), " per lb"))
+}
+report_gt(breakeven)
+```
+
+# Net Returns & Payback
+
+## Scenario assumptions
+
+The selected dashboard scenario is **`r scalar_text(rpt$selected_scenario)`**. Both net return analyses below cover all four weather scenarios. The average expected output price is **`r paste0(scalar_money(rpt$control_variables$avg_price), "/lb")`**.
+
+```{r roi-inputs}
+controls <- rpt$control_variables
+gain_rates <- c(controls$yield_gain_dry,
+                controls$yield_gain_normal,
+                controls$yield_gain_wet)
+report_gt(data.frame(
+  Scenario = c("Dry Year", "Non-dry Year", "Wet Year"),
+  yield = number(c(controls$yield_no_irr_dry,
+                   controls$yield_no_irr_normal,
+                   controls$yield_no_irr_wet), 0),
+  gain = vapply(gain_rates, percent, character(1)),
+  years = number(c(controls$roi_years_dry,
+                   controls$roi_years_non_dry,
+                   controls$roi_years_wet), 0),
+  check.names = FALSE
+) |> setNames(c("Scenario", "Yield without irrigation (lb/acre)",
+               "Expected yield gain", "Years out of ten")))
+```
+
+```{r scenario-basis}
+basis <- rpt$roi_basis
+if (is.null(basis)) {
+  basis_table <- NULL
+} else {
+  annual_ownership <- sum(rpt$ownership_details[["Annual Ownership"]],
+                          na.rm = TRUE)
+  basis_table <- data.frame(
+    Metric = c("Bearing acres", "Operating and set-up cost",
+               "Annual ownership cost", "Total annual cost"),
+    Value = c(number(basis$bearing_acres, 1),
+              money(basis$operating_cost),
+              money(annual_ownership),
+              money(basis$operating_cost + annual_ownership))
+  )
+}
+report_gt(basis_table)
+```
+
+## Net return above operating cost
+
+The table varies price and yield gain around the values entered above:
+
+$$
+\text{Return} =
+\text{Base Yield} \times \text{Bearing Acres} \times \text{Price}
+\times \text{Yield Gain} - \text{Operating Cost}
+$$
+
+### Dry Year
+
+```{r operating-sensitivity-dry}
+report_gt(sensitivity_display(scenario_analysis("Dry Year", "operating")))
+```
+
+### Non-dry Year
+
+```{r operating-sensitivity-normal}
+report_gt(sensitivity_display(scenario_analysis("Non-dry Year", "operating")))
+```
+
+### Wet Year
+
+```{r operating-sensitivity-wet}
+report_gt(sensitivity_display(scenario_analysis("Wet Year", "operating")))
+```
+
+### Weighted Average
+
+```{r operating-sensitivity-weighted}
+report_gt(sensitivity_display(scenario_analysis("Weighted Average", "operating")))
+```
+
+## Net return above total annual cost
+
+This version also deducts annual ownership cost:
+
+$$
+\text{Return} =
+\text{Base Yield} \times \text{Bearing Acres} \times \text{Price}
+\times \text{Yield Gain} - \text{Operating Cost}
+- \text{Annual Ownership Cost}
+$$
+
+### Dry Year
+
+```{r annual-sensitivity-dry}
+report_gt(sensitivity_display(scenario_analysis("Dry Year", "annual")))
+```
+
+### Non-dry Year
+
+```{r annual-sensitivity-normal}
+report_gt(sensitivity_display(scenario_analysis("Non-dry Year", "annual")))
+```
+
+### Wet Year
+
+```{r annual-sensitivity-wet}
+report_gt(sensitivity_display(scenario_analysis("Wet Year", "annual")))
+```
+
+### Weighted Average
+
+```{r annual-sensitivity-weighted}
+report_gt(sensitivity_display(scenario_analysis("Weighted Average", "annual")))
+```
+
+## Weighted Average return
+
+The weather frequencies above determine the weighted average yield gain and operating cost. Bearing acres and the selected average price are then used to calculate an annual return:
+
+$$
+\overline{\text{Return}} =
+\text{Price} \times \overline{\text{Yield Gain}}
+\times \text{Bearing Acres} - \overline{\text{Operating Cost}}
+$$
+
+```{r weighted-return}
+weighted <- rpt$weighted_return
+if (is.null(weighted)) {
+  return_table <- NULL
+} else {
+  return_table <- data.frame(
+    Component = c("Average price per pound",
+                  "Weighted average yield gain per acre",
+                  "Bearing acres",
+                  "Weighted average operating and set-up cost",
+                  "Annual return"),
+    Value = c(money(weighted$price),
+              paste0(number(weighted$average_yield_gain), " lb/acre"),
+              number(weighted$bearing_acres, 1),
+              money(weighted$average_operating_cost),
+              money(weighted$return))
+  )
+}
+report_gt(return_table)
+```
+
+## Payback period
+
+The analysis starts at the negative installation cost, then adds the weighted annual return for up to 50 years. The discounted series uses the Payback Interest Rate of **`r percent(rpt$payback_interest_rate)`**. The adjusted series starts from the installation cost after cost share; the total series starts before cost share.
+
+```{r payback-equation, results='asis'}
+rate <- rpt$payback_interest_rate
+rate_text <- if (is.null(rate) || length(rate) == 0 ||
+                 !is.finite(as.numeric(rate[[1]]))) {
+  "r"
+} else {
+  format(as.numeric(rate[[1]]), scientific = FALSE, trim = TRUE)
+}
+cat(paste0(
+  "$$\nROI_t = -(\\text{Initial Investment}) + \\sum_{t=1}^{50}",
+  "\\left(\\frac{1}{1+", rate_text,
+  "}\\right)^{t-1}\\text{Return}_t\n$$\n"
+))
+```
+
+```{r payback-figure, fig.width=10, fig.height=5}
+if (is.null(payback)) {
+  plot.new()
+  text(0.5, 0.5, "Payback data unavailable for the current inputs.")
+} else {
+  plot_data <- do.call(rbind, lapply(series, function(name) {
+    data.frame(Year = payback$Year, Balance = payback[[name]], Series = name)
+  }))
+  plot_data$Starting_Cost <- ifelse(grepl("_adjusted_", plot_data$Series),
+                                   "Adjusted after cost share",
+                                   "Total installation cost")
+  plot_data$Discounting <- ifelse(grepl("_undiscounted$", plot_data$Series),
+                                  "Undiscounted", "Discounted")
+  print(
+    ggplot(plot_data, aes(x = Year, y = Balance, colour = Starting_Cost,
+                          linetype = Discounting, group = Series)) +
+      geom_hline(yintercept = 0, colour = "#666666",
+                 linetype = "dashed", linewidth = 0.6) +
+      geom_line(linewidth = 1) +
+      scale_colour_manual(
+        name = "Starting cost",
+        values = c("Total installation cost" = "#2563eb",
+                   "Adjusted after cost share" = "#0f766e")
+      ) +
+      scale_linetype_manual(
+        name = "Return",
+        values = c("Undiscounted" = "solid", "Discounted" = "dotdash")
+      ) +
+      scale_x_continuous(breaks = seq(0, 50, by = 5), limits = c(0, 50)) +
+      labs(x = "Year", y = "Cumulative return ($)") +
+      theme_minimal(base_size = 13) +
+      theme(legend.position = "bottom")
+  )
+}
+```
+
+### First year with positive return
+
+A zero balance is not counted as positive. Values shown as >50 did not become positive during the 50-year horizon.
+
+```{r first-positive}
+if (is.null(payback)) {
+  positive_table <- NULL
+} else {
+  first_year <- vapply(series, function(name) {
+    years <- payback$Year[payback[[name]] > 0]
+    if (length(years)) as.character(min(years)) else ">50"
+  }, character(1))
+  positive_table <- data.frame(
+    starting = ifelse(grepl("_adjusted_", series),
+                      "Adjusted after cost share", "Total installation cost"),
+    discounting = ifelse(grepl("_undiscounted$", series),
+                         "Undiscounted", "Discounted"),
+    year = unname(first_year),
+    check.names = FALSE
+  )
+  names(positive_table) <- c("Starting cost", "Return",
+                             "First positive year")
+}
+report_gt(positive_table)
+```
+

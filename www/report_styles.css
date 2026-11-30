@@ -1,0 +1,67 @@
+/* This is the code that changes the font size and weight for the inputs in the dashboard. */ 
+
+/* www/report_styles.css */
+
+/* General document styling */
+body {
+  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  color: #333;
+  line-height: 1.6;
+  background-color: #fdfdfd;
+}
+
+/* Headers */
+h1, h2, h3, h4, h5, h6 {
+  color: #2c3e50;           /* dark blue-gray - professional look */
+  font-family: "Arial", sans-serif;
+  margin-top: 1.5em;
+  margin-bottom: 0.5em;
+}
+
+h2 {
+  border-bottom: 2px solid #3498db;  /* nice accent line under main sections */
+  padding-bottom: 8px;
+}
+
+/* Tables */
+.table {
+  margin-bottom: 2rem;
+  border-collapse: collapse;
+}
+
+.table caption {
+  font-weight: bold;
+  color: #2c3e50;
+  font-size: 1.1em;
+  padding: 8px;
+  background-color: #ecf0f1;
+}
+
+/* Make totals stand out */
+.kable-table .total-row,
+tr:has(td:contains("Total")) {
+  font-weight: bold;
+  background-color: #f8f9fa !important;
+}
+
+/* Links and emphasis */
+a {
+  color: #2980b9;
+  text-decoration: none;
+}
+a:hover {
+  text-decoration: underline;
+}
+
+/* Add a subtle shadow to images */
+img {
+  box-shadow: 0 4px 8px rgba(0,0,0,0.1);
+  border-radius: 4px;
+}
+
+/* Optional: make the banner full-width and clean */
+img[alt*="Banner"] {
+  border-radius: 0;
+  box-shadow: none;
+  margin-bottom: 1.5rem;
+}
